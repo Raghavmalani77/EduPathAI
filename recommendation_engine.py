@@ -404,24 +404,48 @@ class RecommendationEngine:
         "machine learning":     ["machine learning", "ml", "ai", "data scientist", "deep learning", "ai/ml"],
         "data scientist":       ["data scientist", "data science", "machine learning", "ml", "ai", "analytics"],
         "data analyst":         ["data analyst", "analytics", "business intelligence", "bi", "data"],
+        "bi developer":         ["bi", "business intelligence", "power bi", "tableau", "data warehouse", "reporting"],
+        "business analyst":     ["business analyst", "business intelligence", "analyst", "strategy"],
+        "financial analyst":    ["financial", "finance", "fp&a", "investment", "risk", "accounting"],
+        "marketing analyst":    ["marketing", "growth", "analytics", "campaign", "seo"],
+        "digital marketing specialist": ["digital marketing", "marketing", "seo", "sem", "growth", "social media"],
         "frontend developer":   ["frontend", "front-end", "front end", "ui", "react", "angular", "vue"],
         "frontend engineer":    ["frontend", "front-end", "front end", "ui", "react", "angular", "vue"],
         "frontend":             ["frontend", "front-end", "front end", "ui", "react", "angular", "vue"],
         "backend developer":    ["backend", "back-end", "server", "api", "node", "django", "spring", "java", "go"],
         "backend engineer":     ["backend", "back-end", "server", "api", "node", "django", "spring", "java", "go"],
+        "full-stack developer": ["full stack", "fullstack", "full-stack", "web developer"],
         "full stack":           ["full stack", "fullstack", "full-stack", "web developer"],
-        "devops":               ["devops", "sre", "cloud", "infrastructure", "kubernetes", "docker", "platform"],
-        "cybersecurity":        ["security", "cybersecurity", "penetration", "soc", "infosec", "network security"],
+        "web developer":        ["web developer", "frontend", "fullstack", "full-stack", "react", "javascript", "html"],
+        "applications developer": ["application", "software", "backend", "fullstack", "mobile", "java", ".net"],
+        "mobile applications developer": ["mobile", "android", "ios", "flutter", "react native", "swift", "kotlin"],
+        "crm technical developer": ["crm", "salesforce", "dynamics", "sap", "erp"],
+        "database developer":   ["database", "sql", "data engineer", "etl", "oracle", "postgres", "mysql"],
+        "database administrator": ["database", "dba", "sql", "oracle", "postgres", "mysql"],
+        "devops":               ["devops", "sre", "cloud", "infrastructure", "kubernetes", "docker", "platform", "azure", "aws", "ci/cd"],
+        "devops engineer":      ["devops", "sre", "cloud", "infrastructure", "kubernetes", "docker", "platform", "azure", "aws", "ci/cd"],
         "cloud engineer":       ["cloud", "aws", "azure", "gcp", "infrastructure", "devops", "sre"],
+        "cybersecurity":        ["security", "cybersecurity", "penetration", "soc", "infosec", "network security"],
+        "network security engineer": ["network", "security", "firewall", "soc", "cybersecurity", "infosec"],
+        "systems security administrator": ["security", "systems", "sysadmin", "infosec", "iam", "cybersecurity"],
         "product manager":      ["product manager", "product management", "pm", "product owner"],
         "ui/ux":                ["ui", "ux", "design", "figma", "product designer", "interaction"],
-        "business analyst":     ["business analyst", "business intelligence", "analyst", "strategy"],
+        "ux designer":          ["ux", "ui", "design", "figma", "product designer", "interaction"],
+        "software quality assurance (qa) / testing": ["qa", "quality assurance", "test", "testing", "sdet", "automation"],
+        "technical support":    ["support", "helpdesk", "service desk", "it support", "troubleshoot"],
+        "software developer":   ["software developer", "software engineer", "swe", "backend", "fullstack"],
         "software engineer":    ["software engineer", "software developer", "swe", "developer"],
+    }
+
+    _GENERIC_ROLE_WORDS = {
+        "developer", "engineer", "analyst", "specialist", "administrator",
+        "manager", "designer", "architect", "consultant", "associate",
+        "lead", "senior", "junior", "technical", "applications",
     }
 
     def _get_career_interest_boost(self, job_title: str, career_interest: str) -> float:
         """
-        Returns a score boost [0.0, 0.25] when a job title aligns with the student's
+        Returns a score boost [0.0, 0.45] when a job title aligns with the student's
         declared Career_Interest. Uses word-boundary matching to avoid false positives
         (e.g. 'ai' inside 'retail' or 'ml' inside 'html').
         """
@@ -431,15 +455,17 @@ class RecommendationEngine:
         ci_lower = career_interest.strip().lower()
         job_lower = job_title.strip().lower()
 
-        # Find the best matching career interest category
-        best_keywords = []
-        for ci_key, keywords in self.CAREER_INTEREST_KEYWORDS.items():
-            if ci_key in ci_lower or ci_lower in ci_key:
-                best_keywords = keywords
-                break
-        # Fallback: use words from the career interest string directly
+        # Find the best matching career interest category (exact match first, then substring)
+        best_keywords = self.CAREER_INTEREST_KEYWORDS.get(ci_lower, [])
         if not best_keywords:
-            best_keywords = ci_lower.replace("/", " ").replace("-", " ").split()
+            for ci_key, keywords in self.CAREER_INTEREST_KEYWORDS.items():
+                if ci_key in ci_lower or ci_lower in ci_key:
+                    best_keywords = keywords
+                    break
+        # Fallback: use domain-specific words from the career interest string directly
+        if not best_keywords:
+            tokens = ci_lower.replace("/", " ").replace("-", " ").split()
+            best_keywords = [t for t in tokens if t not in self._GENERIC_ROLE_WORDS]
 
         hits = sum(1 for kw in best_keywords if re.search(r'(?<![a-z0-9])' + re.escape(kw) + r'(?![a-z0-9])', job_lower))
         if hits == 0:
@@ -487,15 +513,26 @@ class RecommendationEngine:
             skill_similarity = self.cosine_similarity(student_vector, job_vector)
 
             # --- Career Interest Affinity Boost + Gap-Aware Cap ---
-            # Prevents skill-overlap coincidences from outranking role-relevant jobs,
-            # while ensuring a job with missing skill gaps NEVER displays 100% suitability.
+            # Prevents skill-overlap coincidences (e.g. 1-skill "Communication" jobs)
+            # from outranking role-relevant technical jobs, while ensuring a job with
+            # missing skill gaps NEVER displays 100% suitability.
             job_skills = set([s.strip().lower() for s in str(job["Skills_Required"]).split(",") if s.strip()])
             missing_count = len(job_skills - student_skills)
             coverage_ratio = len(job_skills & student_skills) / max(len(job_skills), 1)
-            max_cap = 1.0 if missing_count == 0 else min(0.92, 0.72 + 0.22 * coverage_ratio)
+            max_cap = 1.0 if missing_count == 0 else min(0.95, 0.78 + 0.19 * coverage_ratio)
 
             affinity_boost = self._get_career_interest_boost(str(job["Job_Title"]), career_interest)
-            final_score = min(max_cap, skill_similarity + affinity_boost)
+
+            # Penalize under-specified jobs (<= 2 skills) or off-domain jobs when career_interest is set
+            if career_interest and affinity_boost == 0.0:
+                base_score = skill_similarity * 0.72
+            else:
+                base_score = skill_similarity
+
+            if len(job_skills) <= 2:
+                max_cap = min(max_cap, 0.55 if affinity_boost == 0.0 else 0.70)
+
+            final_score = min(max_cap, base_score + affinity_boost)
 
             loc_val = job.get("Location", "Remote / Global")
             if pd.isna(loc_val) or not str(loc_val).strip():
