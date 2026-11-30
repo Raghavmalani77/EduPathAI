@@ -22,7 +22,28 @@ export default function CareerPathView({ filters }) {
   const [selectedJobIndex, setSelectedJobIndex] = useState(0);
   const [loading, setLoading] = useState(false);
   const [submitError, setSubmitError] = useState('');
+  const [skillSearch, setSkillSearch] = useState('');
+  const [dbStatus, setDbStatus] = useState(null);
+  const [retraining, setRetraining] = useState(false);
+  const [retrainMessage, setRetrainMessage] = useState('');
   const resultsRef = useRef(null);
+
+  const SOFT_SKILL_OPTIONS = [
+    'Communication', 'Teamwork', 'Problem Solving', 'Leadership',
+    'Critical Thinking', 'Adaptability', 'Collaboration', 'Time Management',
+    'Creativity', 'Attention to Detail'
+  ];
+
+  const fetchDbStatus = () => {
+    fetch('/api/db/status')
+      .then(r => r.json())
+      .then(d => setDbStatus(d))
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    fetchDbStatus();
+  }, []);
 
   // Qwen Explainability state
   const [qwenExplaining, setQwenExplaining] = useState(false);
@@ -150,6 +171,7 @@ export default function CareerPathView({ filters }) {
       setStudentDetails(detailData);
       setMatchData(data);
       setSelectedJobIndex(0);
+      fetchDbStatus();
       setTimeout(() => {
         resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 100);
@@ -159,6 +181,36 @@ export default function CareerPathView({ filters }) {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleRetrainNow = async () => {
+    setRetraining(true);
+    setRetrainMessage('');
+    try {
+      const res = await fetch('/api/ml/retrain?force=true', { method: 'POST' });
+      const data = await res.json();
+      if (data.status === 'completed') {
+        const comp = data.comparison || {};
+        setRetrainMessage(`Retrained on ${comp.total_records} profiles (${comp.new_records_incorporated} new) • Accuracy: ${((comp.new_accuracy || 0) * 100).toFixed(1)}%`);
+        fetchDbStatus();
+      }
+    } catch (err) {
+      setRetrainMessage('Retrain failed. Please check backend logs.');
+    } finally {
+      setRetraining(false);
+    }
+  };
+
+  const handleAddCustomSkill = () => {
+    const trimmed = skillSearch.trim();
+    if (!trimmed) return;
+    if (!customForm.technical_skills.includes(trimmed)) {
+      setCustomForm(prev => ({
+        ...prev,
+        technical_skills: [...prev.technical_skills, trimmed]
+      }));
+    }
+    setSkillSearch('');
   };
 
   const toggleSkill = (skillListKey, skill) => {
@@ -393,20 +445,84 @@ export default function CareerPathView({ filters }) {
 
           {/* Technical Skills Selection */}
           <div>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Technical Skills ({customForm.technical_skills.length} selected)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={skillSearch}
+                  onChange={(e) => setSkillSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCustomSkill();
+                    }
+                  }}
+                  placeholder="Search or add skill (e.g. Azure, Terraform)..."
+                  className="bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1 text-xs text-slate-800 w-56 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                />
+                {skillSearch.trim() && (
+                  <button
+                    type="button"
+                    onClick={handleAddCustomSkill}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 text-white text-xs font-semibold hover:bg-slate-900"
+                  >
+                    + Add
+                  </button>
+                )}
+                {customForm.technical_skills.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCustomForm({ ...customForm, technical_skills: [] })}
+                    className="text-xs text-rose-600 hover:underline font-medium"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2 max-h-44 overflow-y-auto p-3 rounded-xl bg-slate-50 border border-slate-200">
+              {Array.from(new Set([...(filters?.master_skills || []), ...customForm.technical_skills]))
+                .filter(sk => !SOFT_SKILL_OPTIONS.includes(sk))
+                .filter(sk => !skillSearch.trim() || sk.toLowerCase().includes(skillSearch.trim().toLowerCase()))
+                .map((sk) => {
+                  const selected = customForm.technical_skills.includes(sk);
+                  return (
+                    <button
+                      type="button"
+                      key={sk}
+                      onClick={() => toggleSkill('technical_skills', sk)}
+                      className={`px-3 py-1 rounded-lg text-xs font-medium transition-all ${
+                        selected
+                          ? 'bg-blue-600 text-white shadow-sm'
+                          : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {selected ? '✓ ' : '+ '} {sk}
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+
+          {/* Soft Skills Selection */}
+          <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
-              Select Your Technical Skills
+              Soft Skills ({customForm.soft_skills.length} selected)
             </label>
-            <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto p-3 rounded-xl bg-slate-50 border border-slate-200">
-              {filters?.master_skills?.slice(0, 35).map((sk) => {
-                const selected = customForm.technical_skills.includes(sk);
+            <div className="flex flex-wrap gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+              {SOFT_SKILL_OPTIONS.map((sk) => {
+                const selected = customForm.soft_skills.includes(sk);
                 return (
                   <button
                     type="button"
                     key={sk}
-                    onClick={() => toggleSkill('technical_skills', sk)}
+                    onClick={() => toggleSkill('soft_skills', sk)}
                     className={`px-3 py-1 rounded-lg text-xs font-medium transition-all ${
                       selected
-                        ? 'bg-blue-600 text-white shadow-sm'
+                        ? 'bg-emerald-600 text-white shadow-sm'
                         : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
                     }`}
                   >
@@ -416,6 +532,36 @@ export default function CareerPathView({ filters }) {
               })}
             </div>
           </div>
+
+          {/* DB & ML Retrain Bar */}
+          {dbStatus && (
+            <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+              <div className="flex flex-wrap items-center gap-3 text-slate-600">
+                <span className="font-semibold text-slate-800">SQLite DB:</span>
+                <span>{dbStatus.total_profiles?.toLocaleString()} profiles</span>
+                <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 font-semibold">
+                  {dbStatus.user_submitted_profiles} user-submitted
+                </span>
+                <span className={`px-2 py-0.5 rounded-full font-semibold ${dbStatus.untrained_pending > 0 ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                  {dbStatus.untrained_pending} pending ML retrain
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleRetrainNow}
+                disabled={retraining}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-semibold transition-all disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${retraining ? 'animate-spin' : ''}`} />
+                {retraining ? 'Retraining...' : 'Retrain ML Models'}
+              </button>
+            </div>
+          )}
+          {retrainMessage && (
+            <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
+              {retrainMessage}
+            </div>
+          )}
 
           {submitError && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
@@ -542,7 +688,7 @@ export default function CareerPathView({ filters }) {
                 AI Career Pathway Recommendations
               </h3>
               <p className="text-xs text-slate-500">
-                Matched against live job requirements in {selectedMarket} market
+                Matched against live job requirements in {mode === 'custom' ? customForm.market : selectedMarket} market
               </p>
             </div>
           </div>
