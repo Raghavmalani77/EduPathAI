@@ -9,6 +9,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from recommendation_engine import RecommendationEngine
+from database import (
+    init_db,
+    seed_from_csv_if_empty,
+    upsert_student_profile,
+    save_student_prediction,
+    load_user_submitted_profiles_df,
+    get_db_status,
+    SessionLocal,
+    StudentProfile,
+    StudentPrediction,
+    TrainingRun,
+)
+from ml_retrain import run_retrain_pipeline
 
 app = FastAPI(title="EduPathAI API", version="2.0.0")
 
@@ -23,13 +36,28 @@ app.add_middleware(
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
+AUTO_RETRAIN_THRESHOLD = int(os.environ.get("EDUPATH_AUTO_RETRAIN_THRESHOLD", "5"))
 
-print("Initializing EduPathAI Engine (Loading Full 7,381 Cumulative Dataset)...")
+print("Initializing EduPathAI Database & Engine...")
+init_db()
+seeded_count = seed_from_csv_if_empty(os.path.join(DATA_DIR, "unified_cumulative_dataset.csv"))
+if seeded_count > 0:
+    print(f"Seeded SQLite database with {seeded_count:,} baseline student profiles.")
+
 engine = RecommendationEngine(data_dir=DATA_DIR, use_cumulative=True)
 engine.load_data()
+
+# Merge any previously persisted user-submitted profiles from SQLite
+persisted_users_df = load_user_submitted_profiles_df()
+if not persisted_users_df.empty:
+    existing_ids = set(persisted_users_df["Student_ID"].astype(str))
+    engine.students_df = engine.students_df[~engine.students_df["Student_ID"].astype(str).isin(existing_ids)]
+    engine.students_df = pd.concat([engine.students_df, persisted_users_df], ignore_index=True)
+    print(f"Loaded {len(persisted_users_df)} persisted user profile(s) from SQLite.")
+
 engine.build_vectors()
 engine.perform_clustering()
-print("EduPathAI Engine ready with 7,381 harmonized student profiles!")
+print(f"EduPathAI Engine ready with {len(engine.students_df):,} harmonized student profiles!")
 
 class CustomProfileRequest(BaseModel):
     name: str = "Jane Doe"
@@ -42,6 +70,7 @@ class CustomProfileRequest(BaseModel):
     market: str = "All"
     session_id: Optional[str] = None
     student_id: Optional[str] = None
+    auto_retrain: bool = False
 
 @app.get("/api/health")
 def health():
@@ -345,9 +374,119 @@ def create_custom_profile(req: CustomProfileRequest):
     # Replace only if same custom_id was already present, preserving all other users (BUG-STATE-01)
     engine.students_df = engine.students_df[engine.students_df['Student_ID'] != custom_id]
     engine.students_df = pd.concat([engine.students_df, custom_row], ignore_index=True)
-    
+
+    # 1. Persist new profile to SQLite (is_trained=False)
+    upsert_student_profile({
+        "student_id": custom_id,
+        "name": req.name,
+        "degree": req.degree,
+        "specialisation": req.specialisation,
+        "technical_skills": ', '.join(tech_skills_clean),
+        "soft_skills": ', '.join(soft_skills_clean),
+        "skill_proficiencies": skill_profs_str,
+        "assessment_score": req.gpa,
+        "career_interest": req.career_interest,
+    })
+
     # Run match
-    return match_student(custom_id, market=req.market, top_n=3)
+    match_response = match_student(custom_id, market=req.market, top_n=3)
+
+    # Save initial top match to student_predictions
+    top_matches = match_response.get("matches", [])
+    if top_matches:
+        top_job = top_matches[0]["job"]
+        save_student_prediction(
+            student_id=custom_id,
+            cluster_name="Custom Explorer",
+            top_job_id=str(top_job.get("Job_ID", "")),
+            top_job_title=str(top_job.get("Job_Title", "")),
+            top_match_score=float(top_job.get("Match_Score", 0.0)),
+        )
+
+    # Trigger retrain if explicitly requested or untrained threshold reached
+    db_info = get_db_status()
+    retrain_result = None
+    if req.auto_retrain or (AUTO_RETRAIN_THRESHOLD > 0 and db_info["untrained_pending"] >= AUTO_RETRAIN_THRESHOLD):
+        retrain_result = run_retrain_pipeline(engine=engine)
+        match_response = match_student(custom_id, market=req.market, top_n=3)
+
+    match_response["persisted_to_db"] = True
+    match_response["retrain_result"] = retrain_result
+    return match_response
+
+
+@app.get("/api/db/status")
+def db_status():
+    return get_db_status()
+
+
+@app.get("/api/db/profiles")
+def get_user_profiles(limit: int = Query(50, ge=1, le=500)):
+    with SessionLocal() as session:
+        rows = (
+            session.query(StudentProfile)
+            .filter(StudentProfile.is_user_submitted == True)
+            .order_by(StudentProfile.updated_at.desc())
+            .limit(limit)
+            .all()
+        )
+        preds = {
+            p.student_id: p
+            for p in session.query(StudentPrediction).filter(
+                StudentPrediction.student_id.in_([r.student_id for r in rows])
+            ).all()
+        } if rows else {}
+
+        return [
+            {
+                "student_id": r.student_id,
+                "name": r.name,
+                "degree": r.degree,
+                "specialisation": r.specialisation,
+                "gpa": r.assessment_score,
+                "career_interest": r.career_interest,
+                "canonical_domain": r.canonical_domain,
+                "technical_skills": r.technical_skills,
+                "soft_skills": r.soft_skills,
+                "is_trained": r.is_trained,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "prediction": {
+                    "cluster_name": preds[r.student_id].cluster_name,
+                    "predicted_domain": preds[r.student_id].predicted_domain,
+                    "top_job_title": preds[r.student_id].top_job_title,
+                    "top_match_score": preds[r.student_id].top_match_score,
+                    "model_run_id": preds[r.student_id].model_run_id,
+                } if r.student_id in preds else None,
+            }
+            for r in rows
+        ]
+
+
+@app.post("/api/ml/retrain")
+def trigger_ml_retrain(force: bool = Query(False)):
+    return run_retrain_pipeline(engine=engine, force=force)
+
+
+@app.get("/api/ml/runs")
+def get_training_runs(limit: int = Query(20, ge=1, le=100)):
+    with SessionLocal() as session:
+        runs = session.query(TrainingRun).order_by(TrainingRun.id.desc()).limit(limit).all()
+        return [
+            {
+                "id": r.id,
+                "mlflow_run_id": r.mlflow_run_id,
+                "baseline_records": r.baseline_records,
+                "new_records_count": r.new_records_count,
+                "total_records": r.total_records,
+                "rf_accuracy": r.rf_accuracy,
+                "rf_f1": r.rf_f1,
+                "silhouette_score": r.silhouette_score,
+                "status": r.status,
+                "notes": r.notes,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in runs
+        ]
 
 @app.get("/api/jobs")
 def get_jobs(search: Optional[str] = None, country: Optional[str] = None, industry: Optional[str] = None):

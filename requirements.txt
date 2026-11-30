@@ -24,3 +24,6 @@ torch>=2.0.0
 
 # MLOps & Experiment Tracking
 mlflow>=2.10.0
+
+# Database & ORM
+sqlalchemy>=2.0.0
