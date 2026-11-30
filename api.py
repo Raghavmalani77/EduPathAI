@@ -4,7 +4,7 @@ import uuid
 from typing import List, Optional
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -323,7 +323,7 @@ def match_student(student_id: str, market: str = "All", top_n: int = 3):
     }
 
 @app.post("/api/custom-profile")
-def create_custom_profile(req: CustomProfileRequest):
+def create_custom_profile(req: CustomProfileRequest, background_tasks: BackgroundTasks):
     # Support session-scoped or unique ID generation to prevent concurrent overwrites (BUG-STATE-01)
     if req.student_id:
         custom_id = req.student_id
@@ -403,12 +403,15 @@ def create_custom_profile(req: CustomProfileRequest):
             top_match_score=float(top_job.get("Match_Score", 0.0)),
         )
 
-    # Trigger retrain if explicitly requested or untrained threshold reached
+    # Trigger retrain if explicitly requested (sync) or threshold reached (background)
     db_info = get_db_status()
     retrain_result = None
-    if req.auto_retrain or (AUTO_RETRAIN_THRESHOLD > 0 and db_info["untrained_pending"] >= AUTO_RETRAIN_THRESHOLD):
+    if req.auto_retrain:
         retrain_result = run_retrain_pipeline(engine=engine)
         match_response = match_student(custom_id, market=req.market, top_n=3)
+    elif AUTO_RETRAIN_THRESHOLD > 0 and db_info["untrained_pending"] >= AUTO_RETRAIN_THRESHOLD:
+        background_tasks.add_task(run_retrain_pipeline, engine=engine, force=False)
+        retrain_result = {"status": "scheduled_in_background", "untrained_pending": db_info["untrained_pending"]}
 
     match_response["persisted_to_db"] = True
     match_response["retrain_result"] = retrain_result

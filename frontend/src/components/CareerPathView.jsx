@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import RadarChartSvg from './RadarChartSvg';
 import { 
   Sparkles, UserCheck, Compass, Briefcase, Award, CheckCircle2, AlertTriangle, 
@@ -21,6 +21,8 @@ export default function CareerPathView({ filters }) {
   const [matchData, setMatchData] = useState(null);
   const [selectedJobIndex, setSelectedJobIndex] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const resultsRef = useRef(null);
 
   // Qwen Explainability state
   const [qwenExplaining, setQwenExplaining] = useState(false);
@@ -127,12 +129,17 @@ export default function CareerPathView({ filters }) {
   const handleCustomSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
+    setSubmitError('');
     try {
       const res = await fetch('/api/custom-profile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(customForm)
       });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || `HTTP ${res.status}`);
+      }
       const data = await res.json();
       
       // Also fetch the synthetic student details
@@ -143,8 +150,12 @@ export default function CareerPathView({ filters }) {
       setStudentDetails(detailData);
       setMatchData(data);
       setSelectedJobIndex(0);
+      setTimeout(() => {
+        resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 100);
     } catch (err) {
       console.error('Failed to create custom profile:', err);
+      setSubmitError('Could not generate recommendations. Please check that the backend is running.');
     } finally {
       setLoading(false);
     }
@@ -406,6 +417,12 @@ export default function CareerPathView({ filters }) {
             </div>
           </div>
 
+          {submitError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+              {submitError}
+            </div>
+          )}
+
           <div className="pt-2 flex justify-end">
             <button
               type="submit"
@@ -421,7 +438,7 @@ export default function CareerPathView({ filters }) {
 
       {/* Student Profile Overview Card */}
       {studentDetails && (
-        <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-sm">
+        <div ref={resultsRef} className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 shadow-sm">
           <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-4 border-b border-slate-100 pb-6">
             <div>
               <div className="flex flex-wrap items-center gap-2.5">
