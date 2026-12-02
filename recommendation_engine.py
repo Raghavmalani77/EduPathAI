@@ -1,7 +1,35 @@
 import os
 import pandas as pd
 import numpy as np
-from sklearn.cluster import KMeans
+try:
+    from sklearn.cluster import KMeans
+except ImportError:
+    class KMeans:
+        """Lightweight NumPy KMeans fallback when sklearn.cluster DLLs are blocked."""
+        def __init__(self, n_clusters=3, random_state=42, n_init=10, max_iter=100):
+            self.n_clusters = n_clusters
+            self.random_state = random_state
+            self.max_iter = max_iter
+            self.cluster_centers_ = None
+
+        def fit_predict(self, X):
+            X = np.asarray(X, dtype=float)
+            rng = np.random.default_rng(self.random_state)
+            idx = rng.choice(len(X), size=min(self.n_clusters, len(X)), replace=False)
+            centers = X[idx].copy()
+            labels = np.zeros(len(X), dtype=int)
+            for _ in range(self.max_iter):
+                dists = np.linalg.norm(X[:, None, :] - centers[None, :, :], axis=2)
+                new_labels = np.argmin(dists, axis=1)
+                if np.array_equal(new_labels, labels):
+                    break
+                labels = new_labels
+                for k in range(self.n_clusters):
+                    mask = labels == k
+                    if np.any(mask):
+                        centers[k] = X[mask].mean(axis=0)
+            self.cluster_centers_ = centers
+            return labels
 from sklearn.preprocessing import StandardScaler
 from sklearn.feature_extraction.text import TfidfVectorizer
 from qwen_explainer import QwenExplainer
